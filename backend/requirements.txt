@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+pydantic-settings
+python-dotenv
+python-multipart
+slowapi
+supabase
+pytest
+insightface
+onnxruntime
+opencv-python-headless
+numpy
+pillow

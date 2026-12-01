@@ -1,0 +1,70 @@
+"""Application settings loaded from the workspace .env file."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import List
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
+
+
+class Settings(BaseSettings):
+    """Typed runtime configuration for FastAPI, CV engine, and Supabase."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(DEFAULT_ENV_FILE),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Supabase Cloud
+    supabase_url: str = Field(..., min_length=1)
+    supabase_anon_key: str = Field(..., min_length=1)
+    supabase_service_role_key: str = Field(..., min_length=1)
+    supabase_storage_bucket: str = Field(default="event-photos", min_length=1)
+
+    # Security & Auth
+    guest_pin_secret: str = Field(..., min_length=16)
+    guest_token_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    signed_url_expires_seconds: int = Field(default=900, ge=60, le=3600)
+    cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
+
+    # Computer Vision Engine (CPU-only, 8 GB RAM budget)
+    cv_model_name: str = Field(default="buffalo_s")
+    cv_det_size: int = Field(default=640, ge=160, le=1280)
+    cv_max_image_side: int = Field(default=1024, ge=320, le=2048)
+    face_match_threshold: float = Field(default=0.42, ge=0.1, le=0.95)
+
+    # Worker & Upload Guards
+    worker_poll_interval_seconds: float = Field(default=2.0, ge=0.2, le=30.0)
+    worker_max_attempts: int = Field(default=3, ge=1, le=10)
+    max_upload_file_bytes: int = Field(default=15 * 1024 * 1024, ge=1024)
+    disable_background_worker: bool = Field(default=False)
+    skip_cv_preload: bool = Field(default=False)
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        """Parse comma-separated CORS origins and include localhost/127.0.0.1 mirror."""
+        origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        expanded: List[str] = []
+        for origin in origins:
+            if origin not in expanded:
+                expanded.append(origin)
+            if "://localhost:" in origin:
+                mirror = origin.replace("://localhost:", "://127.0.0.1:")
+                if mirror not in expanded:
+                    expanded.append(mirror)
+            elif "://127.0.0.1:" in origin:
+                mirror = origin.replace("://127.0.0.1:", "://localhost:")
+                if mirror not in expanded:
+                    expanded.append(mirror)
+        return expanded
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
