@@ -3,7 +3,7 @@
 import logging
 import threading
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncContextManager, AsyncIterator, Callable
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,8 +28,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings_override: Settings | None = None) -> FastAPI:
-    """Create and configure the FastAPI application."""
+def build_lifespan(
+    settings_override: Settings | None = None,
+) -> Callable[[FastAPI], AsyncContextManager[None]]:
+    """Build the FastAPI lifespan context manager for non-blocking CV warmup and indexing."""
     settings = settings_override or get_settings()
 
     @asynccontextmanager
@@ -75,35 +77,72 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         finally:
             await indexer.stop()
 
+    return lifespan
+
+
+def configure_app(
+    target_app: FastAPI,
+    settings_override: Settings | None = None,
+    *,
+    compose_lifespan: bool = True,
+) -> FastAPI:
+    """Attach rate limiting, CORS, API routers, /health, and optional lifespan onto target_app."""
+    settings = settings_override or get_settings()
+
+    if compose_lifespan:
+        existing_lifespan = target_app.router.lifespan_context
+        backend_lifespan = build_lifespan(settings)
+
+        @asynccontextmanager
+        async def combined_lifespan(app: FastAPI) -> AsyncIterator[None]:
+            async with existing_lifespan(app):
+                async with backend_lifespan(app):
+                    yield
+
+        target_app.router.lifespan_context = combined_lifespan
+
+    target_app.state.limiter = limiter
+    target_app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+
+    if not any(mw.cls is CORSMiddleware for mw in target_app.user_middleware):
+        target_app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origin_list,
+            allow_origin_regex=settings.cors_origin_regex,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    target_app.include_router(events_router)
+    target_app.include_router(albums_router)
+    target_app.include_router(guest_router)
+
+    if not any(getattr(route, "path", None) == "/health" for route in target_app.routes):
+
+        @target_app.get("/health", response_model=HealthResponse, tags=["System"])
+        def health() -> HealthResponse:
+            cv_loaded = bool(
+                getattr(target_app.state, "cv_engine", None) and target_app.state.cv_engine.is_loaded
+            )
+            worker_running = bool(
+                getattr(target_app.state, "indexer", None) and target_app.state.indexer.is_running
+            )
+            return HealthResponse(status="ok", cv_loaded=cv_loaded, worker_running=worker_running)
+
+    return target_app
+
+
+def create_app(settings_override: Settings | None = None) -> FastAPI:
+    """Create and configure the FastAPI application."""
+    settings = settings_override or get_settings()
     app = FastAPI(
         title="Event Photo Face Matching AI API",
         version="1.0.0",
         description="CPU-efficient InsightFace (buffalo_s) + Supabase pgvector event photo search API.",
-        lifespan=lifespan,
+        lifespan=build_lifespan(settings),
     )
-    app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origin_list,
-        allow_origin_regex=settings.cors_origin_regex,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
-    app.include_router(events_router)
-    app.include_router(albums_router)
-    app.include_router(guest_router)
-
-    @app.get("/health", response_model=HealthResponse, tags=["System"])
-    def health() -> HealthResponse:
-        cv_loaded = bool(getattr(app.state, "cv_engine", None) and app.state.cv_engine.is_loaded)
-        worker_running = bool(getattr(app.state, "indexer", None) and app.state.indexer.is_running)
-        return HealthResponse(status="ok", cv_loaded=cv_loaded, worker_running=worker_running)
-
-    return app
+    return configure_app(app, settings_override=settings, compose_lifespan=False)
 
 
 app = create_app()

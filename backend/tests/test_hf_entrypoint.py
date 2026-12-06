@@ -3,18 +3,86 @@
 import importlib.util
 from pathlib import Path
 
+import gradio as gr
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
 
 
-def test_gradio_root_mount_preserves_fastapi_routes() -> None:
+def _load_hf_module():
     app_py_path = Path(__file__).resolve().parents[1] / "app.py"
     spec = importlib.util.spec_from_file_location("hf_entrypoint", app_py_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_top_level_demo_app_serves_gradio_and_fastapi_routes() -> None:
+    module = _load_hf_module()
+    assert isinstance(module.demo, gr.Blocks)
+    assert module.demo.is_running is False
+
+    test_settings = Settings(
+        supabase_url="https://example.supabase.co",
+        supabase_anon_key="anon-key",
+        supabase_service_role_key="service-role-key",
+        guest_pin_secret="integration-test-secret-0123456789abcdef",
+        disable_background_worker=True,
+        skip_cv_preload=True,
+    )
+    module.attach_backend_to_demo(module.demo, settings_override=test_settings)
+
+    with TestClient(module.demo.app) as client:
+        root_res = client.get("/")
+        assert root_res.status_code == 200
+        assert "Lumina Event AI API" in root_res.text
+
+        health_res = client.get("/health")
+        assert health_res.status_code == 200
+        assert health_res.json()["status"] == "ok"
+
+        docs_res = client.get("/docs")
+        assert docs_res.status_code == 200
+
+        paths = set(client.get("/openapi.json").json()["paths"].keys())
+        assert "/api/v1/guest/verify-pin" in paths
+        assert "/api/v1/search" in paths
+
+        status_text = module.check_runtime_status()
+        assert "Lumina Event AI API: online" in status_text
+
+
+def test_demo_launch_preserves_fastapi_routes_and_avoids_import_port_bind(monkeypatch: object) -> None:
+    module = _load_hf_module()
+    captured_kwargs: dict[str, object] = {}
+
+    def fake_launch(self: gr.Blocks, *_args: object, **kwargs: object) -> tuple[object, str, None]:
+        captured_kwargs.update(kwargs)
+        host_app = kwargs["_app"]
+        app_kwargs = kwargs["app_kwargs"]
+        assert isinstance(host_app, module.GradioApp)
+        assert callable(app_kwargs["lifespan"])  # type: ignore[index]
+        module.GradioApp.create_app(self, app=host_app, app_kwargs=app_kwargs)  # type: ignore[arg-type]
+        self.app = self.server_app = host_app
+        return (host_app, "http://127.0.0.1:7860/", None)
+
+    monkeypatch.setattr(gr.Blocks, "launch", fake_launch)  # type: ignore[attr-defined]
+    launched_demo = module.build_status_interface()
+    launched_demo.launch(server_name="0.0.0.0", server_port=7860)
+
+    assert "_app" in captured_kwargs
+    with TestClient(launched_demo.app) as client:
+        assert client.get("/health").status_code == 200
+        assert client.get("/docs").status_code == 200
+        paths = set(client.get("/openapi.json").json()["paths"].keys())
+        assert "/api/v1/guest/verify-pin" in paths
+        assert "/api/v1/search" in paths
+
+
+def test_gradio_root_mount_preserves_fastapi_routes() -> None:
+    module = _load_hf_module()
 
     test_settings = Settings(
         supabase_url="https://example.supabase.co",
@@ -42,10 +110,6 @@ def test_gradio_root_mount_preserves_fastapi_routes() -> None:
         paths = set(client.get("/openapi.json").json()["paths"].keys())
         assert "/api/v1/guest/verify-pin" in paths
         assert "/api/v1/search" in paths
-
-    # Verify ZeroGPU fallback action executes cleanly on local CPU environments
-    status_text = module.check_runtime_status()
-    assert "Lumina Event AI API: online" in status_text
 
 
 def test_non_blocking_cv_warmup_does_not_delay_startup(monkeypatch: object) -> None:

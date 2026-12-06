@@ -1,19 +1,24 @@
 """Hugging Face Spaces (Gradio / ZeroGPU SDK) entrypoint over FastAPI."""
 
 import os
-from typing import Any, Callable, TypeVar
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 import gradio as gr
-import uvicorn
 from fastapi import FastAPI
+from gradio import utils as gradio_utils
+from gradio.route_utils import CustomCORSMiddleware
+from gradio.routes import App as GradioApp
 
-from app.main import app as fastapi_app
+from app.core.config import Settings
+from app.main import build_lifespan, configure_app
 
 F = TypeVar("F", bound=Callable[..., Any])
 
 try:
     import spaces  # type: ignore[import-not-found]
 except ImportError:
+
     class _SpacesFallback:
         """No-op decorator fallback for CPU-only / local environments."""
 
@@ -28,6 +33,8 @@ except ImportError:
             return _decorator
 
     spaces = _SpacesFallback()
+
+LUMINA_THEME = gr.themes.Base(primary_hue="amber", neutral_hue="slate")
 
 DARK_CSS = """
 body, .gradio-container {
@@ -56,19 +63,67 @@ body, .gradio-container {
 """
 
 
+class _LuminaGradioApp(GradioApp):
+    """Gradio FastAPI app subclass that preserves our FastAPI CORSMiddleware rules."""
+
+    def add_middleware(self, middleware_class: type[Any], *args: Any, **kwargs: Any) -> None:
+        if middleware_class is CustomCORSMiddleware:
+            return
+        super().add_middleware(middleware_class, *args, **kwargs)
+
+
+def _create_host_app(settings_override: Settings | None = None) -> _LuminaGradioApp:
+    """Create a Gradio App with Swagger /docs, CORS, rate limiting, and /api/v1 routers."""
+    host_app = _LuminaGradioApp(
+        title="Event Photo Face Matching AI API",
+        version="1.0.0",
+        description="CPU-efficient InsightFace (buffalo_s) + Supabase pgvector event photo search API.",
+        docs_url="/docs",
+        redoc_url="/redoc",
+    )
+    configure_app(host_app, settings_override=settings_override, compose_lifespan=False)
+    return host_app
+
+
+def attach_backend_to_demo(
+    blocks: gr.Blocks,
+    settings_override: Settings | None = None,
+) -> GradioApp:
+    """Attach FastAPI routes, middleware, and lifespan directly onto blocks.app."""
+    blocks.theme = gradio_utils.get_theme(LUMINA_THEME)
+    blocks.css = DARK_CSS
+    blocks.js = getattr(blocks, "js", "") or ""
+    blocks.head = getattr(blocks, "head", "") or ""
+    blocks.head_paths = getattr(blocks, "head_paths", []) or []
+    blocks.css_paths = getattr(blocks, "css_paths", []) or []
+    blocks.footer_links = getattr(blocks, "footer_links", ["api", "gradio", "settings"])
+    blocks._set_html_css_theme_variables()
+    blocks.config = blocks.get_config_file()
+
+    host_app = _create_host_app(settings_override=settings_override)
+    GradioApp.create_app(
+        blocks,
+        app=host_app,
+        app_kwargs={"lifespan": build_lifespan(settings_override)},
+    )
+    blocks.app = blocks.server_app = host_app
+    return host_app
+
+
 @spaces.GPU
 def check_runtime_status() -> str:
     """Lightweight ZeroGPU-compatible runtime check inside the Gradio dashboard."""
-    cv_engine = getattr(fastapi_app.state, "cv_engine", None)
-    indexer = getattr(fastapi_app.state, "indexer", None)
+    state = getattr(demo.app, "state", None)
+    cv_engine = getattr(state, "cv_engine", None)
+    indexer = getattr(state, "indexer", None)
     cv_state = "ready" if (cv_engine and cv_engine.is_loaded) else "warming up"
     worker_state = "active" if (indexer and indexer.is_running) else "idle"
     return f"Lumina Event AI API: online | CV engine: {cv_state} | Indexer: {worker_state}"
 
 
 def build_status_interface() -> gr.Blocks:
-    """Create a minimal dark-themed Gradio status card for HF Spaces health checks."""
-    with gr.Blocks(title="Lumina Event AI API") as demo:
+    """Create the top-level Gradio status interface with wrapped FastAPI launch hooks."""
+    with gr.Blocks(title="Lumina Event AI API") as blocks:
         gr.HTML(
             """
             <div class="lumina-card">
@@ -99,22 +154,41 @@ def build_status_interface() -> gr.Blocks:
                 interactive=False,
             )
         check_btn.click(fn=check_runtime_status, inputs=None, outputs=status_box)
-    return demo
+
+    original_launch = blocks.launch
+
+    def _launch_with_backend(*args: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("theme", LUMINA_THEME)
+        kwargs.setdefault("css", DARK_CSS)
+        if kwargs.get("_app") is None:
+            kwargs["_app"] = _create_host_app()
+            app_kwargs = dict(kwargs.get("app_kwargs") or {})
+            app_kwargs.setdefault("lifespan", build_lifespan())
+            kwargs["app_kwargs"] = app_kwargs
+        return original_launch(*args, **kwargs)
+
+    blocks.launch = _launch_with_backend  # type: ignore[method-assign]
+    return blocks
 
 
 def mount_app(base_app: FastAPI) -> FastAPI:
-    """Mount the Gradio status interface at / while keeping all /api/v1 routes active."""
-    demo = build_status_interface()
+    """Mount the Gradio status interface at / on top of an existing FastAPI instance."""
     return gr.mount_gradio_app(
         base_app,
-        demo,
+        build_status_interface(),
         path="/",
-        theme=gr.themes.Base(primary_hue="amber", neutral_hue="slate"),
+        theme=LUMINA_THEME,
         css=DARK_CSS,
     )
 
 
-app = mount_app(fastapi_app)
+demo = build_status_interface()
+app = attach_backend_to_demo(demo)
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "7860")))
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=int(os.getenv("PORT", "7860")),
+        theme=LUMINA_THEME,
+        css=DARK_CSS,
+    )
