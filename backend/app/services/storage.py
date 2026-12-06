@@ -90,6 +90,58 @@ class StorageService:
             logger.exception("Failed signing URL for %s", storage_path)
             raise StorageServiceError(f"Failed creating signed URL for {storage_path}") from exc
 
+    def create_signed_urls(
+        self,
+        storage_paths: list[str],
+        expires_in: int | None = None,
+    ) -> dict[str, str]:
+        """Batch-sign storage paths with per-item fallback; skip missing objects cleanly."""
+        cleaned = list(dict.fromkeys(p for p in storage_paths if p))
+        if not cleaned:
+            return {}
+
+        ttl = expires_in or self._signed_url_ttl
+        signed_map: dict[str, str] = {}
+        bucket_api = self._client.storage.from_(self._bucket)
+
+        for idx in range(0, len(cleaned), 100):
+            batch = cleaned[idx : idx + 100]
+            try:
+                results: Any = bucket_api.create_signed_urls(batch, ttl)
+                if not isinstance(results, list):
+                    raise StorageServiceError("Unexpected batch signed URL response type.")
+                for entry in results:
+                    if not isinstance(entry, dict):
+                        continue
+                    path = str(entry.get("path") or "")
+                    err = entry.get("error")
+                    url = entry.get("signedURL") or entry.get("signedUrl")
+                    if err or not url or not path:
+                        logger.warning(
+                            "Skipping missing or unsignable storage object %s: %s",
+                            path or "<unknown>",
+                            err or "empty signed URL",
+                        )
+                        continue
+                    signed_map[path] = str(url)
+            except Exception as exc:
+                logger.warning(
+                    "Batch create_signed_urls failed for %d paths (%s); falling back per-item.",
+                    len(batch),
+                    exc,
+                )
+                for path in batch:
+                    try:
+                        signed_map[path] = self.create_signed_url(path, ttl)
+                    except Exception as item_exc:
+                        logger.warning(
+                            "Skipping storage object %s after signing failure: %s",
+                            path,
+                            item_exc,
+                        )
+
+        return signed_map
+
     def delete_photos(self, storage_paths: list[str]) -> int:
         """Delete one or more objects from private Supabase Storage in batches."""
         cleaned = [p for p in storage_paths if p]

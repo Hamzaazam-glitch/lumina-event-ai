@@ -82,9 +82,19 @@ class VectorSearchService:
         ordered = sorted(deduped.values(), key=lambda item: float(item["similarity"]), reverse=True)
 
         t_storage_start = time.perf_counter()
+        storage_paths = [str(item["storage_path"]) for item in ordered if item.get("storage_path")]
+        signed_urls = self._storage.create_signed_urls(storage_paths)
         matches: List[PhotoMatch] = []
         for item in ordered:
-            signed_url = self._storage.create_signed_url(str(item["storage_path"]))
+            path = str(item.get("storage_path") or "")
+            signed_url = signed_urls.get(path)
+            if not signed_url:
+                logger.warning(
+                    "Excluding matched photo %s because signed URL could not be created for %s",
+                    item.get("photo_id"),
+                    path,
+                )
+                continue
             matches.append(
                 PhotoMatch(
                     photo_id=str(item["photo_id"]),

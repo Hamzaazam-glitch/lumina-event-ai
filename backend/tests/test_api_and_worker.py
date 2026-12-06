@@ -22,7 +22,7 @@ from app.core.rate_limit import limiter
 from app.db.supabase_client import AdminUser
 from app.main import create_app
 from app.services.cv_engine import DetectedFace, NoFaceDetectedError
-from app.services.storage import StorageService
+from app.services.storage import StorageService, StorageServiceError
 from app.services.vector_search import PhotoMatch, VectorSearchResult, VectorSearchService
 from app.workers.indexer import AsyncIndexerWorker
 
@@ -166,7 +166,20 @@ class FakeStorageService(StorageService):
         return self._db.blobs[storage_path]
 
     def create_signed_url(self, storage_path: str, expires_in: int | None = None) -> str:
+        if storage_path not in self._db.blobs:
+            raise StorageServiceError(f"Object not found: {storage_path}")
         return f"https://signed.example.local/{storage_path}?token=shortlived"
+
+    def create_signed_urls(
+        self,
+        storage_paths: List[str],
+        expires_in: int | None = None,
+    ) -> Dict[str, str]:
+        signed: Dict[str, str] = {}
+        for path in dict.fromkeys(p for p in storage_paths if p):
+            if path in self._db.blobs:
+                signed[path] = f"https://signed.example.local/{path}?token=shortlived"
+        return signed
 
     def delete_photos(self, storage_paths: List[str]) -> int:
         removed = 0
@@ -210,6 +223,20 @@ class FakeVectorSearchService(VectorSearchService):
     ) -> VectorSearchResult:
         matches: List[PhotoMatch] = []
         seen_photos: set[str] = set()
+        t_storage_start = self._storage
+        signed_urls = t_storage_start.create_signed_urls(
+            [
+                str(
+                    next(
+                        p["storage_path"]
+                        for p in self._db.tables["photos"]
+                        if str(p["id"]) == str(row["photo_id"])
+                    )
+                )
+                for row in self._db.tables["face_embeddings"]
+                if str(row["event_id"]) == event_id
+            ]
+        )
         for row in self._db.tables["face_embeddings"]:
             if str(row["event_id"]) != event_id:
                 continue
@@ -219,12 +246,15 @@ class FakeVectorSearchService(VectorSearchService):
             photo = next((p for p in self._db.tables["photos"] if str(p["id"]) == pid), None)
             if not photo or photo["status"] != "completed":
                 continue
+            signed_url = signed_urls.get(str(photo["storage_path"]))
+            if not signed_url:
+                continue
             seen_photos.add(pid)
             matches.append(
                 PhotoMatch(
                     photo_id=pid,
                     similarity=0.8765,
-                    signed_url=self._storage.create_signed_url(str(photo["storage_path"])),
+                    signed_url=signed_url,
                 )
             )
         return VectorSearchResult(matches=matches[:limit], db_ms=4.2, storage_ms=1.8)
@@ -439,3 +469,44 @@ def test_admin_studio_controls_archive_rotate_and_deletes(test_context: Any) -> 
     assert len(fake_db.tables["photos"]) == 0
     assert len(fake_db.tables["face_embeddings"]) == 0
     assert len(fake_db.blobs) == 0
+
+
+def test_endpoints_skip_photos_with_missing_storage_blobs(test_context: Any) -> None:
+    client, fake_db, *_ = test_context
+
+    ev = client.post("/api/v1/events", json={"title": "Missing Blob Resilience", "pin": "MK92PL"})
+    assert ev.status_code == 201
+    event_id = ev.json()["id"]
+
+    up = client.post(
+        "/api/v1/albums/upload",
+        data={"event_id": event_id},
+        files=[
+            ("files", ("keep.jpg", _jpeg_bytes(), "image/jpeg")),
+            ("files", ("orphan.jpg", _jpeg_bytes(), "image/jpeg")),
+        ],
+    )
+    assert up.status_code == 201
+    assert asyncio.run(client.app.state.indexer.process_next_job()) is True
+    assert asyncio.run(client.app.state.indexer.process_next_job()) is True
+
+    # Simulate an orphaned DB row whose Storage object was removed out-of-band
+    orphan_path = fake_db.tables["photos"][1]["storage_path"]
+    del fake_db.blobs[orphan_path]
+
+    photos_res = client.get(f"/api/v1/events/{event_id}/photos")
+    assert photos_res.status_code == 200
+    assert photos_res.json()["total"] == 1
+
+    pin_res = client.post("/api/v1/guest/verify-pin", json={"event_id": event_id, "pin": "MK92PL"})
+    assert pin_res.status_code == 200
+    guest_token = pin_res.json()["guest_token"]
+
+    search_res = client.post(
+        "/api/v1/search",
+        data={"event_id": event_id},
+        files={"selfie": ("selfie.jpg", _jpeg_bytes(), "image/jpeg")},
+        headers={"X-Guest-Token": guest_token},
+    )
+    assert search_res.status_code == 200
+    assert search_res.json()["match_count"] == 1

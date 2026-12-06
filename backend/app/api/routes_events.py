@@ -296,13 +296,22 @@ def list_event_photos(
         str(f["photo_id"]) for f in (getattr(faces_resp, "data", None) or []) if f.get("photo_id")
     )
 
+    photo_rows = list(getattr(photos_resp, "data", None) or [])
+    storage_paths = [str(row["storage_path"]) for row in photo_rows if row.get("storage_path")]
+    signed_urls = storage.create_signed_urls(storage_paths)
+
     items: List[EventPhotoItem] = []
-    for row in getattr(photos_resp, "data", None) or []:
+    for row in photo_rows:
         pid = str(row["id"])
-        try:
-            signed_url = storage.create_signed_url(str(row["storage_path"]))
-        except StorageServiceError as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        path = str(row.get("storage_path") or "")
+        signed_url = signed_urls.get(path)
+        if not signed_url:
+            logger.warning(
+                "Skipping event photo %s because signed URL could not be created for %s",
+                pid,
+                path,
+            )
+            continue
         items.append(
             EventPhotoItem(
                 id=UUID(pid),
