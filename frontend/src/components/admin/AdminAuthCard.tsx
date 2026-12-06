@@ -69,7 +69,16 @@ export function AdminAuthCard({ onAuthenticated, initialNotice }: AdminAuthCardP
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed.");
+      if (
+        err instanceof TypeError &&
+        /fetch|network/i.test(err.message)
+      ) {
+        setError(
+          "Network error reaching authentication services. If using Supabase on a restricted network or ISP, verify TLS access to *.supabase.co (or enable VPN/WARP) and ensure NEXT_PUBLIC_API_BASE_URL points to your live backend."
+        );
+      } else {
+        setError(err instanceof Error ? err.message : "Authentication failed.");
+      }
     } finally {
       setLoading(false);
     }

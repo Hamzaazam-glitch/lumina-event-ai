@@ -13,7 +13,7 @@ This architecture deploys on free-tier cloud infrastructure:
    - **SDK:** `Gradio`
    - **Hardware:** `CPU basic · 2 vCPU · 16 GB RAM` (Free)
    - **App File:** `app.py` (with `packages.txt`, `requirements.txt`, and `app/` inside `backend/`)
-   - Note: `backend/app.py` mounts a dark-themed Gradio status UI at `/` via `gr.mount_gradio_app(fastapi_app, demo, path="/")` while exposing all FastAPI routes (`/api/v1/...`, `/health`, `/docs`) on port `7860`.
+   - Note: `backend/app.py` exposes the top-level Gradio `demo` UI at `/`, attaches all FastAPI routers (`/api/v1/...`, `/health`, `/docs`) onto `demo.app`, and sets `ssr_mode=False` (`GRADIO_SSR_MODE=false`) so Gradio's Node SSR proxy cannot intercept FastAPI POST/GET endpoints on port `7860`.
 2. In your Hugging Face Space **Settings -> Variables and secrets**, configure:
 
 | Kind | Key | Value |

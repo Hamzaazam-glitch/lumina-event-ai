@@ -29,6 +29,8 @@ def test_top_level_demo_app_serves_gradio_and_fastapi_routes() -> None:
         supabase_anon_key="anon-key",
         supabase_service_role_key="service-role-key",
         guest_pin_secret="integration-test-secret-0123456789abcdef",
+        cors_origins="https://*.vercel.app,http://localhost:3000",
+        admin_emails="studio@lumina.ai",
         disable_background_worker=True,
         skip_cv_preload=True,
     )
@@ -49,12 +51,35 @@ def test_top_level_demo_app_serves_gradio_and_fastapi_routes() -> None:
         paths = set(client.get("/openapi.json").json()["paths"].keys())
         assert "/api/v1/guest/verify-pin" in paths
         assert "/api/v1/search" in paths
+        assert "/api/v1/admin/check-signup" in paths
+
+        preflight = client.options(
+            "/api/v1/admin/check-signup",
+            headers={
+                "Origin": "https://lumina-event-ai.vercel.app",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert preflight.status_code == 200
+        assert (
+            preflight.headers.get("access-control-allow-origin")
+            == "https://lumina-event-ai.vercel.app"
+        )
+
+        signup_post = client.post(
+            "/api/v1/admin/check-signup",
+            json={"email": "studio@lumina.ai"},
+        )
+        assert signup_post.status_code == 200
+        assert signup_post.json()["allowed"] is True
 
         status_text = module.check_runtime_status()
         assert "Lumina Event AI API: online" in status_text
 
 
 def test_demo_launch_preserves_fastapi_routes_and_avoids_import_port_bind(monkeypatch: object) -> None:
+    monkeypatch.setenv("GRADIO_SSR_MODE", "true")  # type: ignore[attr-defined]
     module = _load_hf_module()
     captured_kwargs: dict[str, object] = {}
 
@@ -73,12 +98,16 @@ def test_demo_launch_preserves_fastapi_routes_and_avoids_import_port_bind(monkey
     launched_demo.launch(server_name="0.0.0.0", server_port=7860)
 
     assert "_app" in captured_kwargs
+    assert captured_kwargs["ssr_mode"] is False
+    launched_demo.config = launched_demo.get_config_file()
+    assert launched_demo._resolve_ssr_mode(captured_kwargs["ssr_mode"]) is False  # type: ignore[arg-type]
     with TestClient(launched_demo.app) as client:
         assert client.get("/health").status_code == 200
         assert client.get("/docs").status_code == 200
         paths = set(client.get("/openapi.json").json()["paths"].keys())
         assert "/api/v1/guest/verify-pin" in paths
         assert "/api/v1/search" in paths
+        assert "/api/v1/admin/check-signup" in paths
 
 
 def test_gradio_root_mount_preserves_fastapi_routes() -> None:

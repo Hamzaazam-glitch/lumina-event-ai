@@ -4,6 +4,10 @@ import os
 from collections.abc import Callable
 from typing import Any, TypeVar
 
+# Disable Gradio 6 Node SSR proxy on Hugging Face Spaces so FastAPI routes
+# (/health, /docs, /api/v1/*) reach Python directly instead of SvelteKit (405/HTML).
+os.environ["GRADIO_SSR_MODE"] = "false"
+
 import gradio as gr
 from fastapi import FastAPI
 from gradio import utils as gradio_utils
@@ -160,6 +164,7 @@ def build_status_interface() -> gr.Blocks:
     def _launch_with_backend(*args: Any, **kwargs: Any) -> Any:
         kwargs.setdefault("theme", LUMINA_THEME)
         kwargs.setdefault("css", DARK_CSS)
+        kwargs["ssr_mode"] = False
         if kwargs.get("_app") is None:
             kwargs["_app"] = _create_host_app()
             app_kwargs = dict(kwargs.get("app_kwargs") or {})
@@ -179,6 +184,7 @@ def mount_app(base_app: FastAPI) -> FastAPI:
         path="/",
         theme=LUMINA_THEME,
         css=DARK_CSS,
+        ssr_mode=False,
     )
 
 
@@ -191,4 +197,5 @@ if __name__ == "__main__":
         server_port=int(os.getenv("PORT", "7860")),
         theme=LUMINA_THEME,
         css=DARK_CSS,
+        ssr_mode=False,
     )
