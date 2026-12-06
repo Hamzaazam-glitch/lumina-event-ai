@@ -2,19 +2,19 @@
 
 This architecture deploys on free-tier cloud infrastructure:
 - **Database, Vector Search, Auth & Private Storage:** Supabase Cloud
-- **Backend API & CV Worker (`backend/`):** Hugging Face Spaces (Docker, 16 GB RAM CPU Basic — free tier)
+- **Backend API & CV Worker (`backend/`):** Hugging Face Spaces (Gradio SDK, 16 GB RAM CPU Basic — free tier) -> `https://hamzaaa7-lumina-event-ai-api.hf.space`
 - **Frontend SaaS UI (`frontend/`):** Vercel (Hobby free tier)
 
 ---
 
-## 1. Backend Deployment — Hugging Face Spaces (Docker)
+## 1. Backend Deployment — Hugging Face Spaces (Gradio SDK)
 
-1. Create a new **Space** on Hugging Face:
-   - **SDK:** `Docker` (Blank)
+1. Create a Space on Hugging Face:
+   - **SDK:** `Gradio`
    - **Hardware:** `CPU basic · 2 vCPU · 16 GB RAM` (Free)
-2. Upload/sync the contents of `backend/` to the Space repository (including `Dockerfile`, `.dockerignore`, `requirements.txt`, and `app/`).
-   - `backend/Dockerfile` pre-downloads `buffalo_s` into `/app/.insightface` at build time and serves FastAPI on port `7860`.
-3. In your Hugging Face Space **Settings -> Variables and secrets**, configure:
+   - **App File:** `app.py` (with `packages.txt`, `requirements.txt`, and `app/` inside `backend/`)
+   - Note: `backend/app.py` mounts a dark-themed Gradio status UI at `/` via `gr.mount_gradio_app(fastapi_app, demo, path="/")` while exposing all FastAPI routes (`/api/v1/...`, `/health`, `/docs`) on port `7860`.
+2. In your Hugging Face Space **Settings -> Variables and secrets**, configure:
 
 | Kind | Key | Value |
 |---|---|---|
@@ -28,8 +28,10 @@ This architecture deploys on free-tier cloud infrastructure:
 | Variable | `FACE_MATCH_THRESHOLD` | `0.42` |
 | Variable | `CV_MAX_IMAGE_SIDE` | `1024` |
 
-4. Once built, verify your backend URL responds cleanly at:
-   - `https://<your-hf-user>-<your-space>.hf.space/health`
+3. Verify the live Space endpoints once running:
+   - Status UI (`/`): `https://hamzaaa7-lumina-event-ai-api.hf.space/`
+   - Health JSON: `https://hamzaaa7-lumina-event-ai-api.hf.space/health`
+   - Swagger UI: `https://hamzaaa7-lumina-event-ai-api.hf.space/docs`
 
 ---
 
@@ -43,6 +45,6 @@ This architecture deploys on free-tier cloud infrastructure:
 |---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | `https://<your-ref>.supabase.co` |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Your Supabase `anon` key |
-| `NEXT_PUBLIC_API_BASE_URL` | `https://<your-hf-user>-<your-space>.hf.space` (no trailing slash) |
+| `NEXT_PUBLIC_API_BASE_URL` | `https://hamzaaa7-lumina-event-ai-api.hf.space` |
 
-4. Deploy. Once live, copy your production Vercel domain into `FRONTEND_URL` on Hugging Face Spaces (or keep `https://*.vercel.app` in `CORS_ORIGINS`), and add your Vercel URL to **Supabase -> Authentication -> URL Configuration -> Redirect URLs**.
+4. Deploy. Once live, add your production Vercel domain to `FRONTEND_URL` (or keep `https://*.vercel.app` in `CORS_ORIGINS`) on Hugging Face Spaces, and add the Vercel URL to **Supabase -> Authentication -> URL Configuration -> Redirect URLs**.

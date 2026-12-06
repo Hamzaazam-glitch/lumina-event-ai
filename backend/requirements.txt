@@ -1,5 +1,6 @@
 fastapi
 uvicorn
+gradio
 pydantic-settings
 python-dotenv
 python-multipart
