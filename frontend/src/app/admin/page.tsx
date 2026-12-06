@@ -8,6 +8,7 @@ import {
   Images,
   LogOut,
   Plus,
+  ShieldAlert,
   Sparkles,
   Users,
   Wand2,
@@ -17,7 +18,7 @@ import { SpatialMeshBackground } from "@/components/SpatialMeshBackground";
 import { AdminAuthCard } from "@/components/admin/AdminAuthCard";
 import { AlbumWorkspace } from "@/components/admin/AlbumWorkspace";
 import { normalizeAccessCode } from "@/components/guest/PinGateCard";
-import { createEvent, listEvents } from "@/lib/api";
+import { ApiError, createEvent, listEvents, verifyAdminSession } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 import type { EventItem } from "@/lib/types";
 
@@ -29,10 +30,14 @@ function generateAccessCode(): string {
   return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
 }
 
+type AuthStatus = "checking" | "unauthenticated" | "unauthorized" | "authorized";
+
 export default function AdminDashboardPage() {
-  const [checkingSession, setCheckingSession] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>("checking");
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [deniedReason, setDeniedReason] = useState<string | null>(null);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [knownCodes, setKnownCodes] = useState<Record<string, string>>({});
@@ -46,77 +51,132 @@ export default function AdminDashboardPage() {
     if (!token) return;
     try {
       const fetched = await listEvents(token);
-      setEvents(fetched);
+      const safeEvents = Array.isArray(fetched) ? fetched : [];
+      setEvents(safeEvents);
       setSelectedEventId((prev) =>
-        prev && fetched.some((ev) => ev.id === prev) ? prev : fetched[0]?.id ?? null
+        prev && safeEvents.some((ev) => ev.id === prev)
+          ? prev
+          : safeEvents?.[0]?.id ?? null
       );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setAuthStatus("unauthorized");
+        setDeniedReason(err.message);
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        const supabase = getSupabaseBrowserClient();
+        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+        setAccessToken(null);
+        setEvents([]);
+        setAuthNotice("Your admin session expired. Please sign in again.");
+        setAuthStatus("unauthenticated");
+        return;
+      }
       setError(err instanceof Error ? err.message : "Failed refreshing events.");
     }
   }, [accessToken]);
 
-  const fetchSessionAndEvents = useCallback(async () => {
+  const fetchSessionAndEvents = useCallback(async (isActive?: () => boolean) => {
+    const stillActive = isActive ?? (() => true);
     try {
       const supabase = getSupabaseBrowserClient();
       const { data } = await supabase.auth.getSession();
-      const session = data.session;
-      if (!session) {
+      if (!stillActive()) return;
+
+      const session = data?.session ?? null;
+      if (!session?.access_token) {
         setAccessToken(null);
         setUserEmail(null);
         setEvents([]);
+        setSelectedEventId(null);
+        setAuthStatus("unauthenticated");
         return;
       }
-      setAccessToken(session.access_token);
-      setUserEmail(session.user.email ?? null);
 
+      const email = session.user?.email ?? null;
+      setUserEmail(email);
+
+      await verifyAdminSession(session.access_token);
       const fetched = await listEvents(session.access_token);
-      setEvents(fetched);
+      if (!stillActive()) return;
+
+      const safeEvents = Array.isArray(fetched) ? fetched : [];
+      setAccessToken(session.access_token);
+      setEvents(safeEvents);
       setSelectedEventId((prev) =>
-        prev && fetched.some((ev) => ev.id === prev) ? prev : fetched[0]?.id ?? null
+        prev && safeEvents.some((ev) => ev.id === prev)
+          ? prev
+          : safeEvents?.[0]?.id ?? null
       );
+      setDeniedReason(null);
+      setAuthNotice(null);
+      setError(null);
+      setAuthStatus("authorized");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed loading dashboard.");
-    } finally {
-      setCheckingSession(false);
+      if (!stillActive()) return;
+      if (err instanceof ApiError && err.status === 403) {
+        setAccessToken(null);
+        setEvents([]);
+        setSelectedEventId(null);
+        setDeniedReason(
+          err.message || "Admin access denied. This studio is restricted to approved administrators."
+        );
+        setAuthStatus("unauthorized");
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        try {
+          await getSupabaseBrowserClient().auth.signOut({ scope: "local" });
+        } catch {
+          // ignore cleanup failure
+        }
+        setAccessToken(null);
+        setUserEmail(null);
+        setEvents([]);
+        setSelectedEventId(null);
+        setAuthNotice("Your session expired. Please sign in again.");
+        setAuthStatus("unauthenticated");
+        return;
+      }
+      setAccessToken(null);
+      setEvents([]);
+      setAuthNotice(err instanceof Error ? err.message : "Failed loading admin studio.");
+      setAuthStatus("unauthenticated");
     }
   }, []);
 
   useEffect(() => {
     let active = true;
-    async function init() {
-      try {
-        const supabase = getSupabaseBrowserClient();
-        const { data } = await supabase.auth.getSession();
+    const isActive = () => active;
+    void fetchSessionAndEvents(isActive);
+
+    let unsubscribe: (() => void) | null = null;
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const { data } = supabase.auth.onAuthStateChange((event, session) => {
         if (!active) return;
-        const session = data.session;
-        if (!session) {
+        if (event === "SIGNED_OUT") {
           setAccessToken(null);
           setUserEmail(null);
           setEvents([]);
-          return;
+          setSelectedEventId(null);
+          setDeniedReason(null);
+          setAuthStatus("unauthenticated");
+        } else if (event === "TOKEN_REFRESHED" && session?.access_token) {
+          setAccessToken(session.access_token);
         }
-        setAccessToken(session.access_token);
-        setUserEmail(session.user.email ?? null);
-
-        const fetched = await listEvents(session.access_token);
-        if (!active) return;
-        setEvents(fetched);
-        setSelectedEventId((prev) =>
-          prev && fetched.some((ev) => ev.id === prev) ? prev : fetched[0]?.id ?? null
-        );
-      } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : "Failed loading dashboard.");
-        }
-      } finally {
-        if (active) setCheckingSession(false);
-      }
+      });
+      unsubscribe = () => data.subscription.unsubscribe();
+    } catch {
+      // Missing Supabase env handled by fetchSessionAndEvents error branch
     }
-    void init();
+
     return () => {
       active = false;
+      unsubscribe?.();
     };
-  }, []);
+  }, [fetchSessionAndEvents]);
 
   async function handleCreateEvent(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -152,15 +212,23 @@ export default function AdminDashboardPage() {
       setEvents([]);
       setSelectedEventId(null);
       setKnownCodes({});
+      setDeniedReason(null);
+      setAuthNotice(null);
+      setAuthStatus("unauthenticated");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign out failed.");
     }
   }
 
-  const selectedEvent = events.find((ev) => ev.id === selectedEventId) ?? null;
-  const totalPhotos = events.reduce((acc, ev) => acc + (ev.photo_count || 0), 0);
-  const totalFaces = events.reduce((acc, ev) => acc + (ev.face_count || 0), 0);
-  const activeGalleries = events.filter((ev) => ev.status === "active").length;
+  const handleCountsChanged = useCallback(() => {
+    void refreshEvents();
+  }, [refreshEvents]);
+
+  const safeEvents = Array.isArray(events) ? events : [];
+  const selectedEvent = safeEvents.find((ev) => ev.id === selectedEventId) ?? null;
+  const totalPhotos = safeEvents.reduce((acc, ev) => acc + (ev.photo_count || 0), 0);
+  const totalFaces = safeEvents.reduce((acc, ev) => acc + (ev.face_count || 0), 0);
+  const activeGalleries = safeEvents.filter((ev) => ev.status === "active").length;
 
   return (
     <div className="relative min-h-screen bg-[#0a0d0c] text-[#f5f2eb]">
@@ -168,7 +236,7 @@ export default function AdminDashboardPage() {
       <div className="relative z-10">
         <Navbar
           rightSlot={
-            accessToken ? (
+            authStatus === "authorized" || authStatus === "unauthorized" ? (
               <div className="flex items-center gap-3">
                 {userEmail && (
                   <span className="hidden text-xs text-[#a8a59c] sm:inline">{userEmail}</span>
@@ -187,15 +255,40 @@ export default function AdminDashboardPage() {
         />
 
         <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-          {checkingSession ? (
+          {authStatus === "checking" ? (
             <div className="flex h-64 items-center justify-center text-sm text-[#a8a59c]">
-              Checking session...
+              Checking admin session...
             </div>
-          ) : !accessToken ? (
+          ) : authStatus === "unauthorized" ? (
+            <div className="mx-auto my-12 max-w-md rounded-2xl border border-red-400/30 bg-[#111614]/90 p-8 text-center shadow-[0_24px_64px_rgba(0,0,0,0.55)] backdrop-blur-xl">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-red-400/30 bg-red-500/15 text-red-300">
+                <ShieldAlert className="h-6 w-6" />
+              </div>
+              <h1 className="mt-4 text-xl font-semibold text-[#f5f2eb]">Admin Access Denied</h1>
+              <p className="mt-2 text-xs leading-relaxed text-[#a8a59c]">
+                {deniedReason ||
+                  "Your account is not authorized to access Lumina Studio."}
+              </p>
+              {userEmail && (
+                <p className="mt-3 rounded-lg border border-white/10 bg-black/35 px-3 py-1.5 font-mono text-xs text-[#f5f2eb]">
+                  Signed in as: {userEmail}
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#d4af37] px-4 py-2.5 text-sm font-semibold text-[#0a0d0c] transition hover:bg-[#e1c158]"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Sign Out &amp; Switch Account</span>
+              </button>
+            </div>
+          ) : authStatus === "unauthenticated" || !accessToken ? (
             <div className="py-10">
               <AdminAuthCard
+                initialNotice={authNotice}
                 onAuthenticated={() => {
-                  setCheckingSession(true);
+                  setAuthStatus("checking");
                   void fetchSessionAndEvents();
                 }}
               />
@@ -383,13 +476,11 @@ export default function AdminDashboardPage() {
                         }
                       }}
                       onEventDeleted={(deletedId) => {
-                        setEvents((prev) => {
-                          const next = prev.filter((item) => item.id !== deletedId);
-                          setSelectedEventId(next[0]?.id ?? null);
-                          return next;
-                        });
+                        const next = safeEvents.filter((item) => item.id !== deletedId);
+                        setEvents(next);
+                        setSelectedEventId(next?.[0]?.id ?? null);
                       }}
-                      onCountsChanged={() => void refreshEvents()}
+                      onCountsChanged={handleCountsChanged}
                     />
                   ) : (
                     <div className="flex h-72 flex-col items-center justify-center rounded-2xl border border-dashed border-white/15 bg-[#111614]/65 p-8 text-center backdrop-blur-xl">

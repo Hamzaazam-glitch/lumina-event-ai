@@ -119,11 +119,13 @@ def test_non_blocking_cv_warmup_does_not_delay_startup(monkeypatch: object) -> N
     from app.services.cv_engine import CVEngine
 
     load_started = threading.Event()
+    load_finished = threading.Event()
     allow_finish = threading.Event()
 
     def slow_load(self: CVEngine) -> None:
         load_started.set()
-        allow_finish.wait(timeout=2.0)
+        allow_finish.wait(timeout=4.0)
+        load_finished.set()
 
     monkeypatch.setattr(CVEngine, "load", slow_load)  # type: ignore[attr-defined]
     test_settings = Settings(
@@ -138,7 +140,8 @@ def test_non_blocking_cv_warmup_does_not_delay_startup(monkeypatch: object) -> N
     t0 = time.perf_counter()
     with TestClient(app) as client:
         startup_elapsed = time.perf_counter() - t0
-        assert startup_elapsed < 1.0
+        assert startup_elapsed < 3.0
         assert client.get("/health").status_code == 200
         assert load_started.wait(timeout=1.0) is True
+        assert load_finished.is_set() is False
         allow_finish.set()

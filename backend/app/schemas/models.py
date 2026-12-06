@@ -13,6 +13,21 @@ class HealthResponse(BaseModel):
     worker_running: bool
 
 
+class AdminSignupCheckRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+
+
+class AdminSignupCheckResponse(BaseModel):
+    allowed: bool
+    detail: str
+
+
+class AdminSessionResponse(BaseModel):
+    id: str
+    email: Optional[str] = None
+    authorized: bool = True
+
+
 class EventCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=120)
     pin: str = Field(

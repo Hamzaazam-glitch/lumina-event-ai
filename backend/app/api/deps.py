@@ -62,23 +62,52 @@ def get_vector_search_service(
     return VectorSearchService(client=client, storage=storage)
 
 
+def is_authorized_admin(user: AdminUser, settings: Settings) -> bool:
+    """Authorize only allowlisted emails or server-controlled Supabase app_metadata admins."""
+    app_meta = user.app_metadata or {}
+    meta_role = str(app_meta.get("role") or "").strip().lower()
+    raw_roles = app_meta.get("roles")
+    meta_roles = (
+        [str(r).strip().lower() for r in raw_roles]
+        if isinstance(raw_roles, list)
+        else []
+    )
+    if meta_role == "admin" or "admin" in meta_roles or app_meta.get("is_admin") is True:
+        return True
+
+    allowlist = settings.admin_email_allowlist
+    if allowlist:
+        normalized_email = (user.email or "").strip().lower()
+        return bool(normalized_email and normalized_email in allowlist)
+
+    return False
+
+
 def get_current_admin(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     client: Client = Depends(get_db_client),
+    settings: Settings = Depends(get_settings),
 ) -> AdminUser:
-    """Verify Supabase Auth JWT from Authorization: Bearer <token> header."""
+    """Verify Supabase Auth JWT and enforce strict administrator authorization."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing admin bearer token.",
         )
     try:
-        return verify_admin_token(client, credentials.credentials)
+        user = verify_admin_token(client, credentials.credentials)
     except AuthVerificationError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
         ) from exc
+
+    if not is_authorized_admin(user, settings):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access denied. This studio is restricted to approved administrators.",
+        )
+    return user
 
 
 def extract_guest_token(

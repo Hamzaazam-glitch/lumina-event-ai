@@ -3,7 +3,7 @@
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     signed_url_expires_seconds: int = Field(default=900, ge=60, le=3600)
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
     frontend_url: str = Field(default="")
+    admin_emails: str = Field(default="")
+    allowed_admin_emails: str = Field(default="")
 
     # Computer Vision Engine (CPU-only, 8 GB RAM budget)
     cv_model_name: str = Field(default="buffalo_s")
@@ -75,6 +77,12 @@ class Settings(BaseSettings):
                 if mirror not in expanded:
                     expanded.append(mirror)
         return expanded
+
+    @property
+    def admin_email_allowlist(self) -> Set[str]:
+        """Return normalized lowercase set of allowed admin emails from env config."""
+        raw = f"{self.admin_emails},{self.allowed_admin_emails}"
+        return {entry.strip().lower() for entry in raw.split(",") if entry.strip()}
 
     @property
     def cors_origin_regex(self) -> Optional[str]:

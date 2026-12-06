@@ -22,6 +22,7 @@ This architecture deploys on free-tier cloud infrastructure:
 | Secret | `SUPABASE_ANON_KEY` | Your Supabase `anon` key |
 | Secret | `SUPABASE_SERVICE_ROLE_KEY` | Your Supabase `service_role` key |
 | Secret | `GUEST_PIN_SECRET` | Random 64-char secret string |
+| Variable | `ADMIN_EMAILS` | Comma-separated approved studio admin emails (e.g. `you@example.com`) |
 | Variable | `SUPABASE_STORAGE_BUCKET` | `event-photos` |
 | Variable | `CORS_ORIGINS` | `https://*.vercel.app,http://localhost:3000` |
 | Variable | `FRONTEND_URL` | `https://<your-app>.vercel.app` (after Vercel deploy) |

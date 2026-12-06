@@ -86,8 +86,8 @@ export function AlbumWorkspace({
         getAlbumStatus(accessToken, event.id),
         listEventPhotos(accessToken, event.id),
       ]);
-      setStatus(nextStatus);
-      setPhotos(nextPhotos.photos);
+      setStatus(nextStatus ?? null);
+      setPhotos(Array.isArray(nextPhotos?.photos) ? nextPhotos.photos : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load event details.");
     } finally {
@@ -104,8 +104,8 @@ export function AlbumWorkspace({
           listEventPhotos(accessToken, event.id),
         ]);
         if (!cancelled) {
-          setStatus(nextStatus);
-          setPhotos(nextPhotos.photos);
+          setStatus(nextStatus ?? null);
+          setPhotos(Array.isArray(nextPhotos?.photos) ? nextPhotos.photos : []);
         }
       } catch (err) {
         if (!cancelled) {

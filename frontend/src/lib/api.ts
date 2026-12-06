@@ -1,4 +1,6 @@
 import type {
+  AdminSessionResponse,
+  AdminSignupCheckResponse,
   AlbumStatusResponse,
   AlbumUploadResponse,
   DeleteResponse,
@@ -28,6 +30,12 @@ async function parseResponse<T>(res: Response): Promise<T> {
     try {
       data = JSON.parse(text);
     } catch {
+      if (res.ok) {
+        throw new ApiError(
+          "Unexpected non-JSON response from API server. Check NEXT_PUBLIC_API_BASE_URL.",
+          res.status
+        );
+      }
       data = null;
     }
   }
@@ -38,14 +46,37 @@ async function parseResponse<T>(res: Response): Promise<T> {
         : `Request failed with status ${res.status}`;
     throw new ApiError(detail, res.status);
   }
+  if (data === null) {
+    throw new ApiError(
+      "Received empty response from API server. Check NEXT_PUBLIC_API_BASE_URL.",
+      res.status
+    );
+  }
   return data as T;
+}
+
+export async function verifyAdminSession(accessToken: string): Promise<AdminSessionResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/admin/session`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return parseResponse<AdminSessionResponse>(res);
+}
+
+export async function checkAdminSignup(email: string): Promise<AdminSignupCheckResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/v1/admin/check-signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  return parseResponse<AdminSignupCheckResponse>(res);
 }
 
 export async function listEvents(accessToken: string): Promise<EventItem[]> {
   const res = await fetch(`${API_BASE_URL}/api/v1/events`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
-  return parseResponse<EventItem[]>(res);
+  const parsed = await parseResponse<EventItem[]>(res);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 export async function createEvent(
@@ -98,7 +129,12 @@ export async function listEventPhotos(
   const res = await fetch(`${API_BASE_URL}/api/v1/events/${eventId}/photos`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
-  return parseResponse<EventPhotosResponse>(res);
+  const parsed = await parseResponse<EventPhotosResponse>(res);
+  return {
+    event_id: parsed?.event_id ?? eventId,
+    total: typeof parsed?.total === "number" ? parsed.total : 0,
+    photos: Array.isArray(parsed?.photos) ? parsed.photos : [],
+  };
 }
 
 export async function deleteEventPhoto(

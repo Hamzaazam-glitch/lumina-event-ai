@@ -1,7 +1,7 @@
 """Supabase Cloud client factory and Admin JWT verification."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
@@ -18,6 +18,7 @@ class AdminUser:
 
     id: str
     email: str | None = None
+    app_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class AuthVerificationError(Exception):
@@ -48,4 +49,10 @@ def verify_admin_token(client: Client, jwt_token: str) -> AdminUser:
     if user is None or not getattr(user, "id", None):
         raise AuthVerificationError("Authenticated user not found.")
 
-    return AdminUser(id=str(user.id), email=getattr(user, "email", None))
+    raw_app_meta = getattr(user, "app_metadata", None)
+    app_meta = dict(raw_app_meta) if isinstance(raw_app_meta, dict) else {}
+    return AdminUser(
+        id=str(user.id),
+        email=getattr(user, "email", None),
+        app_metadata=app_meta,
+    )

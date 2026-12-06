@@ -17,6 +17,17 @@ export interface EventUpdatePayload {
   access_code?: string;
 }
 
+export interface AdminSessionResponse {
+  id: string;
+  email: string | null;
+  authorized: boolean;
+}
+
+export interface AdminSignupCheckResponse {
+  allowed: boolean;
+  detail: string;
+}
+
 export interface EventPhotoItem {
   id: string;
   event_id: string;

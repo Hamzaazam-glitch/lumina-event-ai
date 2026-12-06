@@ -1,21 +1,23 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Lock, Mail } from "lucide-react";
+import { ArrowRight, Lock, Mail, ShieldAlert } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
+import { checkAdminSignup, verifyAdminSession } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 
 interface AdminAuthCardProps {
   onAuthenticated: () => void;
+  initialNotice?: string | null;
 }
 
-export function AdminAuthCard({ onAuthenticated }: AdminAuthCardProps) {
+export function AdminAuthCard({ onAuthenticated, initialNotice }: AdminAuthCardProps) {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initialNotice ?? null);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -23,26 +25,45 @@ export function AdminAuthCard({ onAuthenticated }: AdminAuthCardProps) {
     setNotice(null);
     setLoading(true);
 
+    const normalizedEmail = email.trim();
     try {
       const supabase = getSupabaseBrowserClient();
       if (mode === "login") {
-        const { error: signInErr } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+        const { data, error: signInErr } = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
           password,
         });
         if (signInErr) throw signInErr;
+        const token = data.session?.access_token;
+        if (!token) {
+          throw new Error("Sign-in did not return an active session token.");
+        }
+        try {
+          await verifyAdminSession(token);
+        } catch (authzErr) {
+          await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+          throw authzErr;
+        }
         onAuthenticated();
       } else {
+        await checkAdminSignup(normalizedEmail);
+
         const { data, error: signUpErr } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: normalizedEmail,
           password,
         });
         if (signUpErr) throw signUpErr;
-        if (data.session) {
+        if (data.session?.access_token) {
+          try {
+            await verifyAdminSession(data.session.access_token);
+          } catch (authzErr) {
+            await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+            throw authzErr;
+          }
           onAuthenticated();
         } else {
           setNotice(
-            "Account created. Check your inbox to confirm your email, then sign in."
+            "Admin account created. Check your inbox to confirm your email, then sign in."
           );
           setMode("login");
         }
@@ -61,11 +82,17 @@ export function AdminAuthCard({ onAuthenticated }: AdminAuthCardProps) {
           <BrandLogo size="sm" />
         </div>
         <h1 className="text-2xl font-semibold tracking-tight text-[#f5f2eb]">
-          {mode === "login" ? "Sign in to Lumina Studio" : "Create your studio account"}
+          {mode === "login" ? "Sign in to Lumina Studio" : "Register Admin Studio Account"}
         </h1>
         <p className="mt-1.5 text-sm text-[#a8a59c]">
           Upload event albums once and share private access-code search galleries.
         </p>
+        {mode === "signup" && (
+          <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            <span>Restricted to pre-approved administrator emails only.</span>
+          </p>
+        )}
       </div>
 
       <div className="mb-6 grid grid-cols-2 rounded-xl border border-white/10 bg-black/35 p-1 text-sm font-medium">

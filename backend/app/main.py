@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 
+from app.api.routes_admin import router as admin_router
 from app.api.routes_albums import router as albums_router
 from app.api.routes_events import router as events_router
 from app.api.routes_guest import router as guest_router
@@ -114,6 +115,10 @@ def configure_app(
             allow_headers=["*"],
         )
 
+    if settings_override is not None:
+        target_app.dependency_overrides.setdefault(get_settings, lambda: settings)
+
+    target_app.include_router(admin_router)
     target_app.include_router(events_router)
     target_app.include_router(albums_router)
     target_app.include_router(guest_router)
