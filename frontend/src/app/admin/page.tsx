@@ -32,6 +32,60 @@ function generateAccessCode(): string {
 
 type AuthStatus = "checking" | "unauthenticated" | "unauthorized" | "authorized";
 
+type StudioResolution =
+  | { status: "authorized"; token: string; email: string | null; events: EventItem[] }
+  | { status: "unauthorized"; email: string | null; reason: string }
+  | { status: "unauthenticated"; notice: string | null };
+
+async function resolveAdminStudioState(): Promise<StudioResolution> {
+  try {
+    const supabase = getSupabaseBrowserClient();
+    const { data } = await supabase.auth.getSession();
+    const session = data?.session ?? null;
+    if (!session?.access_token) {
+      return { status: "unauthenticated", notice: null };
+    }
+
+    const email = session.user?.email ?? null;
+    try {
+      await verifyAdminSession(session.access_token);
+      const fetched = await listEvents(session.access_token);
+      return {
+        status: "authorized",
+        token: session.access_token,
+        email,
+        events: Array.isArray(fetched) ? fetched : [],
+      };
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        return {
+          status: "unauthorized",
+          email,
+          reason:
+            err.message ||
+            "Admin access denied. This studio is restricted to approved administrators.",
+        };
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+        return {
+          status: "unauthenticated",
+          notice: "Your session expired. Please sign in again.",
+        };
+      }
+      return {
+        status: "unauthenticated",
+        notice: err instanceof Error ? err.message : "Failed loading admin studio.",
+      };
+    }
+  } catch (err) {
+    return {
+      status: "unauthenticated",
+      notice: err instanceof Error ? err.message : "Failed loading admin studio.",
+    };
+  }
+}
+
 export default function AdminDashboardPage() {
   const [authStatus, setAuthStatus] = useState<AuthStatus>("checking");
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -77,79 +131,50 @@ export default function AdminDashboardPage() {
     }
   }, [accessToken]);
 
-  const fetchSessionAndEvents = useCallback(async (isActive?: () => boolean) => {
-    const stillActive = isActive ?? (() => true);
-    try {
-      const supabase = getSupabaseBrowserClient();
-      const { data } = await supabase.auth.getSession();
-      if (!stillActive()) return;
-
-      const session = data?.session ?? null;
-      if (!session?.access_token) {
-        setAccessToken(null);
-        setUserEmail(null);
-        setEvents([]);
-        setSelectedEventId(null);
-        setAuthStatus("unauthenticated");
-        return;
-      }
-
-      const email = session.user?.email ?? null;
-      setUserEmail(email);
-
-      await verifyAdminSession(session.access_token);
-      const fetched = await listEvents(session.access_token);
-      if (!stillActive()) return;
-
-      const safeEvents = Array.isArray(fetched) ? fetched : [];
-      setAccessToken(session.access_token);
-      setEvents(safeEvents);
+  const applyStudioResolution = useCallback((outcome: StudioResolution) => {
+    if (outcome.status === "authorized") {
+      setAccessToken(outcome.token);
+      setUserEmail(outcome.email);
+      setEvents(outcome.events);
       setSelectedEventId((prev) =>
-        prev && safeEvents.some((ev) => ev.id === prev)
+        prev && outcome.events.some((ev) => ev.id === prev)
           ? prev
-          : safeEvents?.[0]?.id ?? null
+          : outcome.events?.[0]?.id ?? null
       );
       setDeniedReason(null);
       setAuthNotice(null);
       setError(null);
       setAuthStatus("authorized");
-    } catch (err) {
-      if (!stillActive()) return;
-      if (err instanceof ApiError && err.status === 403) {
-        setAccessToken(null);
-        setEvents([]);
-        setSelectedEventId(null);
-        setDeniedReason(
-          err.message || "Admin access denied. This studio is restricted to approved administrators."
-        );
-        setAuthStatus("unauthorized");
-        return;
-      }
-      if (err instanceof ApiError && err.status === 401) {
-        try {
-          await getSupabaseBrowserClient().auth.signOut({ scope: "local" });
-        } catch {
-          // ignore cleanup failure
-        }
-        setAccessToken(null);
-        setUserEmail(null);
-        setEvents([]);
-        setSelectedEventId(null);
-        setAuthNotice("Your session expired. Please sign in again.");
-        setAuthStatus("unauthenticated");
-        return;
-      }
-      setAccessToken(null);
-      setEvents([]);
-      setAuthNotice(err instanceof Error ? err.message : "Failed loading admin studio.");
-      setAuthStatus("unauthenticated");
+      return;
     }
+    if (outcome.status === "unauthorized") {
+      setAccessToken(null);
+      setUserEmail(outcome.email);
+      setEvents([]);
+      setSelectedEventId(null);
+      setDeniedReason(outcome.reason);
+      setAuthStatus("unauthorized");
+      return;
+    }
+    setAccessToken(null);
+    setUserEmail(null);
+    setEvents([]);
+    setSelectedEventId(null);
+    setDeniedReason(null);
+    setAuthNotice(outcome.notice);
+    setAuthStatus("unauthenticated");
   }, []);
+
+  const fetchSessionAndEvents = useCallback(async () => {
+    const outcome = await resolveAdminStudioState();
+    applyStudioResolution(outcome);
+  }, [applyStudioResolution]);
 
   useEffect(() => {
     let active = true;
-    const isActive = () => active;
-    void fetchSessionAndEvents(isActive);
+    void resolveAdminStudioState().then((outcome) => {
+      if (active) applyStudioResolution(outcome);
+    });
 
     let unsubscribe: (() => void) | null = null;
     try {
@@ -169,14 +194,14 @@ export default function AdminDashboardPage() {
       });
       unsubscribe = () => data.subscription.unsubscribe();
     } catch {
-      // Missing Supabase env handled by fetchSessionAndEvents error branch
+      // Missing Supabase env handled by resolveAdminStudioState
     }
 
     return () => {
       active = false;
       unsubscribe?.();
     };
-  }, [fetchSessionAndEvents]);
+  }, [applyStudioResolution]);
 
   async function handleCreateEvent(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
