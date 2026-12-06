@@ -1,8 +1,9 @@
-"""Application settings loaded from the workspace .env file."""
+"""Application settings loaded from environment variables or workspace .env."""
 
+import re
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,6 +32,7 @@ class Settings(BaseSettings):
     guest_token_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     signed_url_expires_seconds: int = Field(default=900, ge=60, le=3600)
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
+    frontend_url: str = Field(default="")
 
     # Computer Vision Engine (CPU-only, 8 GB RAM budget)
     cv_model_name: str = Field(default="buffalo_s")
@@ -45,12 +47,23 @@ class Settings(BaseSettings):
     disable_background_worker: bool = Field(default=False)
     skip_cv_preload: bool = Field(default=False)
 
+    def _raw_origin_entries(self) -> List[str]:
+        entries = [
+            origin.strip().rstrip("/")
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
+        if self.frontend_url.strip():
+            entries.append(self.frontend_url.strip().rstrip("/"))
+        return entries
+
     @property
     def cors_origin_list(self) -> List[str]:
-        """Parse comma-separated CORS origins and include localhost/127.0.0.1 mirror."""
-        origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        """Return exact CORS origins (plus localhost/127.0.0.1 dev mirrors)."""
         expanded: List[str] = []
-        for origin in origins:
+        for origin in self._raw_origin_entries():
+            if "*" in origin:
+                continue
             if origin not in expanded:
                 expanded.append(origin)
             if "://localhost:" in origin:
@@ -62,6 +75,19 @@ class Settings(BaseSettings):
                 if mirror not in expanded:
                     expanded.append(mirror)
         return expanded
+
+    @property
+    def cors_origin_regex(self) -> Optional[str]:
+        """Compile wildcard origin entries (e.g. https://*.vercel.app) into a regex."""
+        patterns: List[str] = []
+        for origin in self._raw_origin_entries():
+            if "*" not in origin:
+                continue
+            escaped = re.escape(origin).replace(r"\*", r"[^/]+")
+            patterns.append(escaped)
+        if not patterns:
+            return None
+        return rf"^(?:{'|'.join(patterns)})$"
 
 
 @lru_cache(maxsize=1)

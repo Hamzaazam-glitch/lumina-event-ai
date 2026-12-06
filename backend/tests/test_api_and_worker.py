@@ -510,3 +510,39 @@ def test_endpoints_skip_photos_with_missing_storage_blobs(test_context: Any) -> 
     )
     assert search_res.status_code == 200
     assert search_res.json()["match_count"] == 1
+
+
+def test_dynamic_production_cors_wildcard_and_frontend_url() -> None:
+    prod_settings = Settings(
+        supabase_url="https://example.supabase.co",
+        supabase_anon_key="anon-key",
+        supabase_service_role_key="service-role-key",
+        guest_pin_secret="integration-test-secret-0123456789abcdef",
+        cors_origins="https://*.vercel.app, http://localhost:3000/",
+        frontend_url="https://lumina-prod.example.com/",
+        disable_background_worker=True,
+        skip_cv_preload=True,
+    )
+    assert "https://lumina-prod.example.com" in prod_settings.cors_origin_list
+    assert "http://localhost:3000" in prod_settings.cors_origin_list
+    assert "http://127.0.0.1:3000" in prod_settings.cors_origin_list
+
+    app = create_app(settings_override=prod_settings)
+    with TestClient(app) as client:
+        wildcard_res = client.options(
+            "/health",
+            headers={
+                "Origin": "https://lumina-preview-123.vercel.app",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert wildcard_res.headers.get("access-control-allow-origin") == "https://lumina-preview-123.vercel.app"
+
+        explicit_res = client.options(
+            "/health",
+            headers={
+                "Origin": "https://lumina-prod.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert explicit_res.headers.get("access-control-allow-origin") == "https://lumina-prod.example.com"
