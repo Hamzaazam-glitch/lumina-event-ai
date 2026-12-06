@@ -1,12 +1,33 @@
-"""Hugging Face Spaces (Gradio SDK) entrypoint mounting Gradio at / over FastAPI."""
+"""Hugging Face Spaces (Gradio / ZeroGPU SDK) entrypoint over FastAPI."""
 
 import os
+from typing import Any, Callable, TypeVar
 
 import gradio as gr
 import uvicorn
 from fastapi import FastAPI
 
 from app.main import app as fastapi_app
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+try:
+    import spaces  # type: ignore[import-not-found]
+except ImportError:
+    class _SpacesFallback:
+        """No-op decorator fallback for CPU-only / local environments."""
+
+        @staticmethod
+        def GPU(fn: F | None = None, *_args: Any, **_kwargs: Any) -> Any:
+            if callable(fn):
+                return fn
+
+            def _decorator(func: F) -> F:
+                return func
+
+            return _decorator
+
+    spaces = _SpacesFallback()
 
 DARK_CSS = """
 body, .gradio-container {
@@ -19,7 +40,7 @@ body, .gradio-container {
     border-radius: 16px;
     padding: 28px;
     max-width: 720px;
-    margin: 48px auto;
+    margin: 36px auto 16px;
 }
 .lumina-badge {
     display: inline-block;
@@ -33,6 +54,16 @@ body, .gradio-container {
     letter-spacing: 0.05em;
 }
 """
+
+
+@spaces.GPU
+def check_runtime_status() -> str:
+    """Lightweight ZeroGPU-compatible runtime check inside the Gradio dashboard."""
+    cv_engine = getattr(fastapi_app.state, "cv_engine", None)
+    indexer = getattr(fastapi_app.state, "indexer", None)
+    cv_state = "ready" if (cv_engine and cv_engine.is_loaded) else "warming up"
+    worker_state = "active" if (indexer and indexer.is_running) else "idle"
+    return f"Lumina Event AI API: online | CV engine: {cv_state} | Indexer: {worker_state}"
 
 
 def build_status_interface() -> gr.Blocks:
@@ -60,6 +91,14 @@ def build_status_interface() -> gr.Blocks:
             </div>
             """
         )
+        with gr.Row():
+            check_btn = gr.Button("Check Runtime Status", variant="secondary")
+            status_box = gr.Textbox(
+                label="Runtime Status",
+                value="API listening on port 7860",
+                interactive=False,
+            )
+        check_btn.click(fn=check_runtime_status, inputs=None, outputs=status_box)
     return demo
 
 

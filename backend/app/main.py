@@ -1,6 +1,7 @@
 """FastAPI application entrypoint with pre-loaded CV engine and DB worker."""
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -38,8 +39,15 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             det_size=settings.cv_det_size,
             max_image_side=settings.cv_max_image_side,
         )
+
+        def _warmup_cv() -> None:
+            try:
+                cv_engine.load()
+            except Exception:
+                logger.exception("Background CVEngine warmup failed.")
+
         if not settings.skip_cv_preload:
-            cv_engine.load()
+            threading.Thread(target=_warmup_cv, name="cv-warmup", daemon=True).start()
 
         worker_client = create_supabase_service_client(settings)
         storage = StorageService(
